@@ -1,11 +1,13 @@
 package com.translatehub.demo
 
-/**
- * Strongly-typed translation key constants for the demo app.
- * Use with the `translate` extension: `TranslateHubKeys.EXAMPLE.translate`
- */
 object TranslateHubKeys {
-    const val EXAMPLE        = "example"
-    const val SELECTLANGUAGE = "selectLanguage"
-    const val DONE           = "done"
+    const val TITLE            = "title"
+    const val SUBTITLE         = "subtitle"
+    const val PRIMARY_BUTTON   = "primaryButton"
+    const val SECONDARY_BUTTON = "secondaryButton"
+    const val SELECT_LANGUAGE  = "selectLanguage"
+    const val DONE             = "done"
+    const val ENGLISH          = "english"
+    const val FRENCH           = "french"
+    const val HEBREW           = "hebrew"
 }

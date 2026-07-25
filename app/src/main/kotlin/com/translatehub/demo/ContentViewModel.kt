@@ -12,10 +12,15 @@ import com.translatehub.sdk.translate
 class ContentViewModel(application: Application) : AndroidViewModel(application) {
     private val thub = TranslateHub.shared
 
-    var greeting by mutableStateOf("Hello, world!")
+    var title           by mutableStateOf("Hello, TranslateHub!")
         private set
-
-    var isLanguagePickerPresented by mutableStateOf(false)
+    var subtitle        by mutableStateOf("Your app, in every language")
+        private set
+    var primaryLabel    by mutableStateOf("Get Started")
+        private set
+    var secondaryLabel  by mutableStateOf("View Docs")
+        private set
+    var isPickerPresented by mutableStateOf(false)
         private set
 
     init {
@@ -23,19 +28,24 @@ class ContentViewModel(application: Application) : AndroidViewModel(application)
             ownerId = "YOUR_OWNER_ID",   // replace with value from TranslateHub dashboard
             token   = "YOUR_TOKEN"        // replace with value from TranslateHub dashboard
         )
-        thub.initialize(getApplication(), config) {
-            greeting = TranslateHubKeys.EXAMPLE.translate ?: "Hello, world!"
-        }
+        thub.initialize(getApplication(), config) { refreshContent() }
     }
 
     fun selectLanguage(code: String) {
         thub.pickLanguage(code)
-        greeting = TranslateHubKeys.EXAMPLE.translate ?: "Hello, world!"
+        refreshContent()
     }
 
-    fun showLanguagePicker() { isLanguagePickerPresented = true }
-    fun hideLanguagePicker() { isLanguagePickerPresented = false }
+    fun showPicker() { isPickerPresented = true }
+    fun hidePicker() { isPickerPresented = false }
 
     fun getAvailableLanguages() = thub.translation?.languages
     fun getCurrentLanguageCode() = thub.current?.code
+
+    private fun refreshContent() {
+        title          = TranslateHubKeys.TITLE.translate            ?: title
+        subtitle       = TranslateHubKeys.SUBTITLE.translate         ?: subtitle
+        primaryLabel   = TranslateHubKeys.PRIMARY_BUTTON.translate   ?: primaryLabel
+        secondaryLabel = TranslateHubKeys.SECONDARY_BUTTON.translate ?: secondaryLabel
+    }
 }
