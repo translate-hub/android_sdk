@@ -2,6 +2,8 @@ package com.translatehub.sdk
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -92,6 +94,8 @@ class TranslateHub private constructor() {
         private const val BUCKET = "translationhub-d60f6.firebasestorage.app"
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private val storageKey    = "THub.Translation.Storage"
     private val lastSyncKey   = "THub.Translation.LastSync"
     private val etagKey       = "THub.Translation.ETag"
@@ -137,7 +141,7 @@ class TranslateHub private constructor() {
         if (config.offline) {
             loadFallback(config.fallbackFile)
             resolveLanguage()
-            completion()
+            mainHandler.post(completion)
             return
         }
 
@@ -150,7 +154,7 @@ class TranslateHub private constructor() {
             extractTranslation()
             resolveLanguage()
             checkIn(config.token)
-            completion()
+            mainHandler.post(completion)
             return
         }
 
@@ -221,7 +225,7 @@ class TranslateHub private constructor() {
                 if (translation == null) loadFallback(fallbackFile)
             } finally {
                 resolveLanguage()
-                completion()
+                mainHandler.post(completion)
             }
         }
     }
