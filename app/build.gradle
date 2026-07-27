@@ -41,7 +41,7 @@ kotlin {
 }
 
 dependencies {
-    implementation project(':translatehub')
+    implementation 'com.github.translate-hub:android_sdk:1.0.2'
 
     implementation libs.androidx.core.ktx
     implementation libs.androidx.lifecycle.runtime.ktx

@@ -1,4 +1,4 @@
 jdk:
   - openjdk17
 install:
-  - ./gradlew :translatehub:publishReleasePublicationToMavenLocal
+  - cd translatehub && ./gradlew publishReleasePublicationToMavenLocal
