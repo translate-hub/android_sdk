@@ -1,6 +1,8 @@
 package com.translatehub.demo
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -137,12 +139,12 @@ fun LanguagePickerSheet(
 
             Spacer(Modifier.height(8.dp))
 
-            val languages = viewModel.languages
-            val currentCode = viewModel.currentLanguageCode
+            val languages = viewModel.getAvailableLanguages()
+            val currentCode = viewModel.getCurrentLanguageCode()
 
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (languages != null) {
-                    languages.forEach { language ->
+            if (languages != null) {
+                LazyColumn {
+                    items(languages) { language ->
                         Surface(
                             onClick = {
                                 viewModel.selectLanguage(language.code)
@@ -170,15 +172,6 @@ fun LanguagePickerSheet(
                                 }
                             }
                         }
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
                     }
                 }
             }
