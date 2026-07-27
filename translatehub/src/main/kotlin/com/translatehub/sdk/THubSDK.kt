@@ -9,7 +9,6 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Calendar
 import java.util.UUID
 import kotlin.concurrent.thread
 
@@ -60,50 +59,48 @@ data class Translation(
                     } catch (_: Exception) {}
                 }
 
-                Translation(languages, byCode)
+                if (languages.isEmpty()) null else Translation(languages, byCode)
             } catch (_: Exception) { null }
         }
     }
 }
 
 /**
- * Initialisation parameters from the TranslateHub dashboard.
+ * Initialisation parameters for the TranslateHub SDK.
  *
- * [ownerId] and [token] together identify one customer's published translations
- * file. The Storage bucket is fixed for the deployment and is not exposed here.
+ * Only [apiKey] is required — the SDK calls the backend to validate it,
+ * track the MAU check-in, and receive a short-lived signed Storage URL.
+ * No ownerId or download token is ever embedded in the app binary.
  */
 data class TranslateHubConfig(
-    val ownerId: String,
-    val token: String,
+    val apiKey: String,
     val fallbackFile: String? = null,
     val offline: Boolean = false
 )
 
 /**
- * Fetches the translations file published for your project.
+ * Single Cloud Function call per 3-day cache cycle:
+ *  1. Validates [apiKey] and records the MAU check-in server-side.
+ *  2. Returns a 15-minute signed Storage URL.
+ *  3. SDK fetches the JSON and caches it locally for 3 days.
  *
- * Call [initialize] once in `Application.onCreate` or your first
- * Activity/Fragment. The SDK builds the Firebase Storage URL internally
- * from [TranslateHubConfig.ownerId] and [TranslateHubConfig.token] — you
- * never construct the URL yourself.
+ * Call [initialize] once in Application.onCreate or your first Activity/Fragment.
  */
 class TranslateHub private constructor() {
 
     companion object {
         val shared = TranslateHub()
-        private const val BUCKET = "translationhub-d60f6.firebasestorage.app"
+        private const val CHECK_IN_URL =
+            "https://us-central1-translationhub-d60f6.cloudfunctions.net/syncTranslationsSDK"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val storageKey    = "THub.Translation.Storage"
-    private val lastSyncKey   = "THub.Translation.LastSync"
-    private val etagKey       = "THub.Translation.ETag"
-    private val languageKey   = "THub.Translation.Language"
-    private val mauUserIdKey  = "THub.MAU.UserId"
-    private val mauCheckinKey = "THub.MAU.Checkin"
+    private val storageKey   = "THub.Translation.Storage"
+    private val lastSyncKey  = "THub.Translation.LastSync"
+    private val languageKey  = "THub.Translation.Language"
+    private val mauUserIdKey = "THub.MAU.UserId"
 
-    private val trackUrl = "https://us-central1-translationhub-d60f6.cloudfunctions.net/trackActiveUser"
     private val cacheLifetimeMs = 3 * 24 * 60 * 60 * 1000L
 
     private var currentLangCode = "en"
@@ -113,11 +110,9 @@ class TranslateHub private constructor() {
     var translation: Translation? = null
         private set
 
-    /** The currently active language, or null before [initialize] completes. */
     val current: THLanguageItem?
         get() = translation?.languages?.firstOrNull { it.code == currentLangCode }
 
-    /** Switch the active language. The choice is persisted across restarts. */
     fun pickLanguage(code: String) {
         currentLangCode = code
         if (::prefs.isInitialized) prefs.edit().putString(languageKey, code).apply()
@@ -127,13 +122,6 @@ class TranslateHub private constructor() {
     // Initialize
     // -------------------------------------------------------------------------
 
-    /**
-     * Load translations, from cache when still fresh, from the network otherwise.
-     *
-     * @param context  Any Context — the SDK retains the application context only.
-     * @param config   [ownerId] and [token] from the TranslateHub dashboard.
-     * @param completion Invoked once translations are ready (may be on a background thread).
-     */
     fun initialize(context: Context, config: TranslateHubConfig, completion: () -> Unit) {
         appContext = context.applicationContext
         prefs = appContext.getSharedPreferences("translatehub_prefs", Context.MODE_PRIVATE)
@@ -153,86 +141,65 @@ class TranslateHub private constructor() {
         if (isCacheFresh) {
             extractTranslation()
             resolveLanguage()
-            checkIn(config.token)
             mainHandler.post(completion)
             return
         }
 
-        fetch(buildUrl(config), config.token, config.fallbackFile, completion)
+        checkIn(config, completion)
     }
 
     // -------------------------------------------------------------------------
-    // URL builder
+    // Check-in + signed URL
     // -------------------------------------------------------------------------
 
-    private fun buildUrl(config: TranslateHubConfig): String {
-        val path = "public_translations/${config.ownerId}/translations.json"
-        val encoded = java.net.URLEncoder.encode(path, "UTF-8").replace("+", "%20")
-        return "https://firebasestorage.googleapis.com/v0/b/$BUCKET/o/$encoded?alt=media&token=${config.token}"
-    }
-
-    // -------------------------------------------------------------------------
-    // Network
-    // -------------------------------------------------------------------------
-
-    private fun fetch(url: String, token: String, fallbackFile: String?, completion: () -> Unit) {
+    private fun checkIn(config: TranslateHubConfig, completion: () -> Unit) {
         thread {
             try {
-                val connection = URL(url).openConnection() as HttpURLConnection
+                val deviceId = getMauUserId()
+                val connection = URL(CHECK_IN_URL).openConnection() as HttpURLConnection
                 connection.apply {
                     requestMethod = "GET"
-                    setRequestProperty("Accept", "application/json")
-                    connectTimeout = 30_000
-                    readTimeout = 30_000
+                    setRequestProperty("X-API-Key", config.apiKey)
+                    setRequestProperty("X-Device-ID", deviceId)
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
                 }
 
-                val cachedETag = prefs.getString(etagKey, null)
-                if (cachedETag != null && prefs.contains(storageKey)) {
-                    connection.setRequestProperty("If-None-Match", cachedETag)
+                val status = connection.responseCode
+                if (status == HttpURLConnection.HTTP_OK) {
+                    val responseBody = BufferedReader(InputStreamReader(connection.inputStream))
+                        .use { it.readText() }
+                    connection.disconnect()
+                    val decoded = Translation.fromJson(responseBody)
+                    if (decoded != null) {
+                        translation = decoded
+                        prefs.edit()
+                            .putString(storageKey, responseBody)
+                            .putLong(lastSyncKey, System.currentTimeMillis())
+                            .apply()
+                        resolveLanguage()
+                        mainHandler.post(completion)
+                        return@thread
+                    }
+                } else {
+                    connection.disconnect()
                 }
+            } catch (_: Exception) {}
 
-                when (connection.responseCode) {
-                    HttpURLConnection.HTTP_OK -> {
-                        val body = BufferedReader(InputStreamReader(connection.inputStream)).use { it.readText() }
-                        val decoded = Translation.fromJson(body)
-                        if (decoded != null) {
-                            translation = decoded
-                            prefs.edit()
-                                .putString(storageKey, body)
-                                .putString(etagKey, connection.getHeaderField("ETag"))
-                                .putLong(lastSyncKey, System.currentTimeMillis())
-                                .apply()
-                            checkIn(token)
-                        } else {
-                            extractTranslation()
-                            if (translation == null) loadFallback(fallbackFile)
-                        }
-                    }
-                    HttpURLConnection.HTTP_NOT_MODIFIED -> {
-                        extractTranslation()
-                        prefs.edit().putLong(lastSyncKey, System.currentTimeMillis()).apply()
-                        checkIn(token)
-                    }
-                    else -> {
-                        // 403 = token revoked. Fall back gracefully.
-                        extractTranslation()
-                        if (translation == null) loadFallback(fallbackFile)
-                    }
-                }
-                connection.disconnect()
-            } catch (_: Exception) {
-                extractTranslation()
-                if (translation == null) loadFallback(fallbackFile)
-            } finally {
-                resolveLanguage()
-                mainHandler.post(completion)
-            }
+            fallbackAndComplete(config.fallbackFile, completion)
         }
     }
 
     // -------------------------------------------------------------------------
-    // Language resolution — saved pref → device locale → "en"
+    // Helpers
     // -------------------------------------------------------------------------
+
+    private fun fallbackAndComplete(fallbackFile: String?, completion: () -> Unit) {
+        extractTranslation()
+        if (translation == null) loadFallback(fallbackFile)
+        resolveLanguage()
+        mainHandler.post(completion)
+    }
 
     private fun resolveLanguage() {
         val codes = translation?.languages?.map { it.code }?.toSet() ?: return
@@ -242,16 +209,12 @@ class TranslateHub private constructor() {
         currentLangCode = if (codes.contains(deviceCode)) deviceCode else "en"
     }
 
-    // -------------------------------------------------------------------------
-    // Cache
-    // -------------------------------------------------------------------------
-
     private fun extractTranslation() {
         if (!::prefs.isInitialized) return
         val json = prefs.getString(storageKey, null) ?: return
         val decoded = Translation.fromJson(json)
         translation = decoded
-        if (decoded == null) prefs.edit().remove(storageKey).remove(etagKey).apply()
+        if (decoded == null) prefs.edit().remove(storageKey).apply()
     }
 
     private fun loadFallback(fileName: String?) {
@@ -263,48 +226,14 @@ class TranslateHub private constructor() {
         } catch (_: Exception) {}
     }
 
-    // -------------------------------------------------------------------------
-    // MAU check-in — fire-and-forget, at most once per calendar month
-    // -------------------------------------------------------------------------
-
     private fun getMauUserId(): String {
         prefs.getString(mauUserIdKey, null)?.let { return it }
         val id = UUID.randomUUID().toString()
         prefs.edit().putString(mauUserIdKey, id).apply()
         return id
     }
-
-    private fun currentMonth(): String {
-        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
-        return "${cal.get(Calendar.YEAR)}-${String.format("%02d", cal.get(Calendar.MONTH) + 1)}"
-    }
-
-    private fun checkIn(token: String) {
-        val month = currentMonth()
-        if (prefs.getString(mauCheckinKey, null) == month) return
-        val userId = getMauUserId()
-        thread {
-            try {
-                val connection = URL(trackUrl).openConnection() as HttpURLConnection
-                connection.apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    doOutput = true
-                    connectTimeout = 10_000
-                    readTimeout = 10_000
-                }
-                val body = """{"token":"$token","userId":"$userId"}"""
-                connection.outputStream.use { it.write(body.toByteArray()) }
-                if (connection.responseCode == HttpURLConnection.HTTP_OK) {
-                    prefs.edit().putString(mauCheckinKey, month).apply()
-                }
-                connection.disconnect()
-            } catch (_: Exception) {}
-        }
-    }
 }
 
-// Top-level extension so `"myKey".translate` works from any file that imports this.
 val String.translate: String?
     get() {
         val code = TranslateHub.shared.current?.code ?: return null
